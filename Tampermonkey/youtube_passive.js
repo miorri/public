@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Youtube Passive
 // @namespace    local.youtube-subscriptions-redirect
-// @version      1.0.0
+// @version      1.0.0.1
 // @description  Point Home to Subscriptions, open Shorts in the standard player, hide Shorts navigation and sidebar recommendations, and replace end-screen suggestions with a title card followed by a live clock.
 // @match        *://youtube.com/*
 // @match        *://www.youtube.com/*
@@ -28,7 +28,9 @@
         ytd-masthead :is(ytd-topbar-logo-renderer, ytd-yoodle-renderer) a[href]
     `;
     const versionLabelClass = 'youtube-passive-version';
-    const versionLabelText = `Passive v${GM_info.script.version}`;
+    // Drop trailing .0 components from numeric versions.
+    const displayVersion = GM_info.script.version.replace(/^(\d+(?:\.\d+)*?)(?:\.0)+$/, '$1');
+    const versionLabelText = `Passive v${displayVersion}`;
     const homeLinkSelector = `
         ytd-masthead a#logo[href],
         :is(ytd-topbar-logo-renderer, ytd-yoodle-renderer) a[href],
