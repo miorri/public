@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         Youtube Passive
+// @name         Youtube Passive Mode
 // @namespace    local.youtube-subscriptions-redirect
-// @version      1.0.1
+// @version      1.0.2
 // @description  Point Home to Subscriptions, open Shorts in the standard player, hide Shorts navigation and sidebar recommendations, and replace end-screen suggestions with a title card followed by a live clock.
 // @match        *://youtube.com/*
 // @match        *://www.youtube.com/*
@@ -9,7 +9,6 @@
 // @noframes
 // @sandbox      JavaScript
 // @grant        GM_addStyle
-// @grant        GM_info
 // @grant        unsafeWindow
 // @grant        window.onurlchange
 // ==/UserScript==
@@ -23,15 +22,6 @@
 
     const guideEntry = ':is(ytd-guide-entry-renderer, ytd-mini-guide-entry-renderer)';
     const subscriptionsPath = '/feed/subscriptions';
-    const logoLinkSelector = `
-        ytd-masthead a#logo[href],
-        ytd-masthead :is(ytd-topbar-logo-renderer, ytd-yoodle-renderer) a[href]
-    `;
-    const versionLabelClass = 'youtube-passive-version';
-    const scriptSourceUrl = 'https://github.com/miorri/public/blob/main/Tampermonkey/youtube_passive.js';
-    // Drop trailing .0 components from numeric versions.
-    const displayVersion = GM_info.script.version.replace(/^(\d+(?:\.\d+)*?)(?:\.0)+$/, '$1');
-    const versionLabelText = `Passive v${displayVersion}`;
     const homeLinkSelector = `
         ytd-masthead a#logo[href],
         :is(ytd-topbar-logo-renderer, ytd-yoodle-renderer) a[href],
@@ -45,7 +35,7 @@
     const interruptionToastSelector = ':is(snackbar-view-model, tp-yt-paper-toast#toast)';
     const interruptionToastAttribute = 'data-youtube-passive-interruption';
     const interruptionHelpLink = 'a[href*="support.google.com/youtube/answer/3037019"]';
-    const observedElementSelector = `${homeLinkSelector}, ${logoLinkSelector}, ${interruptionToastSelector}, #movie_player`;
+    const observedElementSelector = `${homeLinkSelector}, ${interruptionToastSelector}, #movie_player`;
     const shortsLabel = ':is([title="Shorts" i], [aria-label="Shorts" i])';
     const watchPage = ':is(ytd-watch-flexy, ytd-watch-grid)';
     const fundraiserRenderer = ':is(ytd-donation-shelf-renderer, ytd-donation-unavailable-renderer):not([hidden])';
@@ -75,19 +65,6 @@
     const endPlayerObserver = new MutationObserver(updateEndCard);
 
     GM_addStyle(`
-        ytd-masthead .${versionLabelClass} {
-            display: inline-block;
-            flex: none;
-            align-self: center;
-            vertical-align: baseline;
-            margin: 6px 0 0 4px;
-            color: var(--yt-spec-text-secondary, #aaa);
-            font: italic 400 10px/14px Roboto, Arial, sans-serif;
-            white-space: nowrap;
-            cursor: pointer;
-            user-select: none;
-        }
-
         ${guideEntry}[guide-item-type="TYPE_SHORTS"],
         ${guideEntry}:has(> a:is([href="/shorts"], [href^="/shorts/"], [href^="/shorts?"])),
         ${guideEntry}:is(${shortsLabel}, :has(> a${shortsLabel})):not(:has(> a[href]:not([href=""]))),
@@ -322,26 +299,6 @@
         updateEndCard();
     }
 
-    function addVersionLabel(link) {
-        if (!link.matches(logoLinkSelector)) return;
-
-        const host = link.closest('ytd-topbar-logo-renderer')
-            || link.closest('ytd-yoodle-renderer')
-            || link.parentElement;
-        if (host.querySelector(`:scope > .${versionLabelClass}`)) return;
-
-        const label = document.createElement('span');
-        label.className = versionLabelClass;
-        label.textContent = versionLabelText;
-        label.title = 'Double-click to open the script on GitHub';
-        label.addEventListener('dblclick', event => {
-            event.preventDefault();
-            event.stopPropagation();
-            window.open(scriptSourceUrl, '_blank', 'noopener,noreferrer');
-        });
-        host.append(label);
-    }
-
     function rewriteHomeLink(link) {
         if (!link.matches(homeLinkSelector)) return false;
 
@@ -387,7 +344,6 @@
 
     function inspectAddedElement(element) {
         rewriteHomeLink(element);
-        addVersionLabel(element);
         updateInterruptionToast(element);
         if (element.id === 'movie_player') observeEndPlayer(element);
     }
@@ -468,7 +424,6 @@
             if (record.type === 'attributes') {
                 if (record.attributeName === 'href') {
                     rewriteHomeLink(record.target);
-                    addVersionLabel(record.target);
                 }
                 if (record.attributeName === 'video-id') updateEndCard();
                 continue;
@@ -480,9 +435,6 @@
             }
 
             updateInterruptionToast(record.target);
-            if (record.removedNodes.length && record.target.closest?.('ytd-masthead')) {
-                record.target.querySelectorAll(logoLinkSelector).forEach(addVersionLabel);
-            }
             for (const node of record.addedNodes) {
                 if (node.nodeType !== Node.ELEMENT_NODE) continue;
                 inspectAddedElement(node);
