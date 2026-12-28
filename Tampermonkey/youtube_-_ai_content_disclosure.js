@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         YouTube AI Content Disclosure
 // @namespace    local.youtube.ai-labels
-// @version      1.2.2
-// @description  Flag AI-disclosed thumbnails and videos with warnings and a title badge.
+// @version      1.4.1
+// @description  Flag content that has been disclosed as AI generated, with prevalent and noticable warnings.
 // @match        https://www.youtube.com/*
 // @noframes
 // @run-at       document-idle
@@ -27,6 +27,8 @@
     const REQUEST_TIMEOUT = 12000;
     const AI_NOTICE = 'This content was completely or partially generated using A.I.';
     const PLAYER_NOTICE_MS = 5000;
+    const INFO_TEASER_MS = 6000;
+    const INFO_LABEL = 'AI content disclosure';
     // Ask only for the selected video's disclosure fields, not a full watch page.
     const FIELDS = [
         'currentVideoEndpoint.watchEndpoint.videoId',
@@ -124,7 +126,8 @@
         }
         .yt-ai-label-badge[data-state="pending"] { color: #ccc !important; }
         .yt-ai-label-title-badge {
-            display: inline-block !important;
+            display: inline-flex !important;
+            align-items: center !important;
             vertical-align: baseline !important;
             margin: 0 0.5em 0.15em 0 !important;
             padding: 0.18em 0.45em !important;
@@ -134,6 +137,34 @@
             color: #fff !important;
             font: 900 0.7em/1.3 Arial, sans-serif !important;
             white-space: nowrap !important;
+        }
+        .yt-ai-label-title-badge :is(
+            yt-badge-supported-renderer, yt-metadata-badge-renderer,
+            .ytBadgeSupportedRendererBadgeShape, badge-shape
+        ) {
+            display: inline-flex !important;
+            align-items: center !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            border: 0 !important;
+            background: transparent !important;
+            color: inherit !important;
+            font: inherit !important;
+        }
+        .yt-ai-label-title-badge .ytBadgeShapeText {
+            color: inherit !important;
+            font: inherit !important;
+        }
+        .yt-ai-label-title-badge .ytBadgeShapeText::after { content: " CONTENT"; }
+        .yt-ai-label-title-badge .ytBadgeShapeIcon[aria-hidden="true"] {
+            display: none !important;
+        }
+        .yt-ai-label-info-teaser, .yt-ai-label-info-button { display: block !important; }
+        .yt-ai-label-info-owned.ytp-cards-teaser-dismissible .ytp-cards-button {
+            display: none !important;
+        }
+        :is(.ad-showing, .ad-interrupting) :is(.yt-ai-label-info-teaser, .yt-ai-label-info-button) {
+            display: none !important;
         }
         .yt-ai-label-player-notice {
             position: absolute !important;
@@ -380,7 +411,7 @@
             state.badge.replaceChildren(heading, description);
         } else {
             state.badge.textContent = {
-                none: 'No AI label', error: 'Check failed', pending: 'Checking AI…'
+                none: 'No AI label', error: 'Check failed', pending: 'Checking for AI disclosure...'
             }[kind];
         }
         state.badge.title = kind === 'ai' ?
@@ -452,7 +483,8 @@
         const state = watchState;
         watchState = null;
         hidePlayerNotice(state);
-        state.titleBadge?.remove();
+        releaseInfoCard(state);
+        restoreNativeTitleBadge(state);
         state.playerObserver?.disconnect();
         state.video?.removeEventListener('playing', state.onPlayback);
         state.video?.removeEventListener('timeupdate', state.onPlayback);
@@ -485,27 +517,236 @@
         state.noticeTimer = setTimeout(() => hidePlayerNotice(state), PLAYER_NOTICE_MS);
     }
 
+    function setInfoAttribute(info, node, name, value) {
+        info.attributes.push({ node, name, before: node.getAttribute(name), value });
+        node.setAttribute(name, value);
+    }
+
+    function releaseInfoCard(state, creatorTookOver = false) {
+        const info = state.infoCard;
+        if (creatorTookOver) state.infoCardYielded = true;
+        if (!info) return;
+        state.infoCard = null;
+        clearTimeout(info.timer);
+        info.observer.disconnect();
+        info.teaser.removeEventListener('click', info.onClick, true);
+        info.button.removeEventListener('click', info.onClick, true);
+        const stillOurs = info.text.parentNode === info.label && info.text.data === AI_NOTICE;
+        const currentTeaser = info.player.querySelector('.ytp-cards-teaser');
+        const nativeReplacement = currentTeaser && currentTeaser !== info.teaser &&
+            currentTeaser.style.display !== 'none' &&
+            Boolean(currentTeaser.querySelector('.ytp-cards-teaser-label')?.textContent.trim());
+        const nativeActive = nativeReplacement ||
+            ((creatorTookOver || !stillOurs) && info.teaser.style.display !== 'none');
+        if (info.expanded && !nativeActive) {
+            info.player.classList.remove('ytp-cards-teaser-shown');
+        }
+        if (stillOurs) info.text.remove();
+        for (const { node, name, before, value } of info.attributes) {
+            if (node.getAttribute(name) !== value) continue;
+            if (before === null) node.removeAttribute(name);
+            else node.setAttribute(name, before);
+        }
+        info.teaser.classList.remove('yt-ai-label-info-teaser');
+        info.button.classList.remove('yt-ai-label-info-button');
+        info.player.classList.remove('yt-ai-label-info-owned');
+    }
+
+    function expandInfoCard(state, expanded) {
+        const info = state.infoCard;
+        if (!info) return;
+        clearTimeout(info.timer);
+        info.expanded = expanded;
+        info.player.classList.toggle('ytp-cards-teaser-shown', expanded);
+        if (expanded) {
+            info.timer = setTimeout(() => {
+                if (state.infoCard === info) expandInfoCard(state, false);
+            }, INFO_TEASER_MS);
+        }
+    }
+
+    function syncInfoCard(state) {
+        if (!isCurrentWatch(state) || !matchingWatchRoot(state) ||
+            state.result?.state !== 'ai' || !state.player?.isConnected) {
+            releaseInfoCard(state);
+            return;
+        }
+        const player = state.player;
+        if (player.matches('.ad-showing, .ad-interrupting')) {
+            releaseInfoCard(state);
+            return;
+        }
+        if (state.infoCardYielded) return;
+        const teaser = player.querySelector('.ytp-cards-teaser');
+        const label = teaser?.querySelector('.ytp-cards-teaser-label');
+        const icon = teaser?.querySelector('.ytp-cards-teaser-info-icon');
+        const close = teaser?.querySelector('.ytp-cards-teaser-close-button');
+        const button = player.querySelector('.ytp-cards-button');
+        let info = state.infoCard;
+        if (info && (info.player !== player || info.teaser !== teaser ||
+            info.label !== label || info.icon !== icon || info.button !== button)) {
+            releaseInfoCard(state);
+            info = null;
+        }
+        if (info) {
+            const nativeMessage = info.text.parentNode !== label || info.text.data !== AI_NOTICE ||
+                label.textContent.trim() !== AI_NOTICE;
+            const nativeDisplay = teaser.style.display !== info.nativeDisplay && teaser.style.display !== 'none';
+            const nativeShown = player.classList.contains('ytp-cards-teaser-shown') !== info.expanded;
+            const nativeTooltip = button.getAttribute('data-tooltip-title') !== AI_NOTICE ||
+                button.getAttribute('aria-label') !== INFO_LABEL || icon.getAttribute('aria-label') !== INFO_LABEL;
+            if (nativeMessage || nativeDisplay || nativeShown || nativeTooltip) releaseInfoCard(state, true);
+            return;
+        }
+        const video = state.video;
+        if (!state.playbackReady || document.hidden || !video?.isConnected ||
+            video.paused || video.ended || video.readyState < 2 ||
+            !teaser || !label || !icon || !close || !button) return;
+        // Use the existing notification view locally; do not add or replace creator cards.
+        if (label.textContent.trim() || label.childElementCount ||
+            player.classList.contains('ytp-cards-teaser-shown')) {
+            state.infoCardYielded = true;
+            return;
+        }
+        const nativeCreator = Boolean(button.getAttribute('data-tooltip-title')?.trim()) ||
+            (button.style.display !== 'none' && !button.hidden);
+        info = { player, teaser, label, icon, close, button, nativeCreator,
+            nativeDisplay: teaser.style.display, text: document.createTextNode(AI_NOTICE),
+            attributes: [], expanded: false };
+        state.infoCard = info;
+        info.observer = new MutationObserver(() => syncInfoCard(state));
+        info.onClick = event => {
+            if (state.infoCard !== info) return;
+            // Check native updates before handling a click, including same-task changes.
+            syncInfoCard(state);
+            if (state.infoCard !== info) return;
+            const target = event.target.closest?.('button, a, [role="button"]');
+            if (target === close) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                expandInfoCard(state, false);
+                return;
+            }
+            if (info.nativeCreator || (target && target !== icon && target !== button)) {
+                // Let the creator's original handler receive the unmodified event.
+                releaseInfoCard(state, true);
+                return;
+            }
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            expandInfoCard(state, true);
+        };
+        label.append(info.text);
+        for (const control of [icon, button]) {
+            setInfoAttribute(info, control, 'aria-label', INFO_LABEL);
+            setInfoAttribute(info, control, 'title', AI_NOTICE);
+        }
+        setInfoAttribute(info, label, 'title', AI_NOTICE);
+        setInfoAttribute(info, button, 'data-tooltip-title', AI_NOTICE);
+        teaser.classList.add('yt-ai-label-info-teaser');
+        player.classList.add('yt-ai-label-info-owned');
+        if (!player.classList.contains('ytp-cards-teaser-dismissible')) {
+            button.classList.add('yt-ai-label-info-button');
+        }
+        teaser.addEventListener('click', info.onClick, true);
+        button.addEventListener('click', info.onClick, true);
+        info.observer.observe(teaser, { childList: true, subtree: true, characterData: true,
+            attributes: true, attributeFilter: ['style', 'class', 'aria-label'] });
+        info.observer.observe(button, { attributes: true,
+            attributeFilter: ['style', 'class', 'aria-label', 'data-tooltip-title'] });
+        if (!state.infoCardTeased) {
+            state.infoCardTeased = true;
+            expandInfoCard(state, true);
+        }
+    }
+
+    function placeNativeBadge(parent, node, before) {
+        if (node.parentNode === parent && node.nextSibling === before) return;
+        // Preserve custom-element state during moves where the browser supports it.
+        if (typeof parent.moveBefore === 'function' && parent.isConnected && node.isConnected) {
+            try { parent.moveBefore(node, before); return; }
+            catch { /* Older/custom browser implementations can fall back safely. */ }
+        }
+        parent.insertBefore(node, before);
+    }
+
+    function isNativeAiShape(shape) {
+        return shape.getAttribute('aria-label')?.trim().toLowerCase() ===
+            'ai: content was made with ai';
+    }
+
+    function hasNativeAiShape(node) {
+        return (node.matches('badge-shape') && isNativeAiShape(node)) ||
+            [...node.querySelectorAll('badge-shape[aria-label]')].some(isNativeAiShape);
+    }
+
+    function findNativeTitleBadge(region, exclude) {
+        for (const shape of region.querySelectorAll('badge-shape[aria-label]')) {
+            if (exclude?.contains(shape) || !isNativeAiShape(shape)) continue;
+            const outer = shape.closest('ytd-badge-supported-renderer');
+            // Keep the complete native renderer, without moving unrelated badges.
+            const node = [outer, shape.closest('yt-badge-supported-renderer'),
+                shape.closest('yt-metadata-badge-renderer')].find(candidate =>
+                candidate && region.contains(candidate) &&
+                candidate.querySelectorAll('badge-shape').length === 1) || shape;
+            return { node, shape };
+        }
+        return null;
+    }
+
+    function restoreNativeTitleBadge(state, retired = false) {
+        const owned = state.titleBadge;
+        if (!owned) return;
+        state.titleBadge = null;
+        owned.node.classList.remove('yt-ai-label-title-badge');
+        if (!retired && owned.anchor.parentNode) {
+            placeNativeBadge(owned.anchor.parentNode, owned.node, owned.anchor);
+        } else if (owned.node.parentNode === owned.title) {
+            // YouTube replaced the source renderer; discard only our obsolete move.
+            owned.node.remove();
+        }
+        owned.anchor.remove();
+    }
+
+    function moveNativeTitleBadge(state, title) {
+        const region = title.closest('#title') ||
+            title.closest('ytd-watch-metadata, ytd-video-primary-info-renderer') || title.parentElement;
+        let owned = state.titleBadge;
+        if (owned && (!region.contains(owned.anchor) || !hasNativeAiShape(owned.node))) {
+            restoreNativeTitleBadge(state);
+            owned = null;
+        }
+        const replacement = findNativeTitleBadge(region, owned?.node);
+        if (replacement) {
+            if (owned) restoreNativeTitleBadge(state, true);
+            const anchor = document.createComment('yt-ai-label-native-badge-origin');
+            replacement.node.parentNode.insertBefore(anchor, replacement.node);
+            owned = { ...replacement, anchor, title };
+            state.titleBadge = owned;
+        }
+        if (!owned) return; // Wait for YouTube's real badge; never synthesize one.
+        owned.title = title;
+        owned.node.classList.add('yt-ai-label-title-badge');
+        if (title.firstChild !== owned.node) placeNativeBadge(title, owned.node, title.firstChild);
+    }
+
     function paintWatch(state) {
         if (!isCurrentWatch(state)) return;
         if (state.result?.state !== 'ai' || !matchingWatchRoot(state)) {
-            state.titleBadge?.remove();
+            restoreNativeTitleBadge(state);
             hidePlayerNotice(state);
+            releaseInfoCard(state);
             return;
         }
         const title = state.root.querySelector(
             'ytd-watch-metadata h1, ytd-video-primary-info-renderer h1, #title h1');
         if (title) {
-            if (!state.titleBadge) {
-                state.titleBadge = document.createElement('span');
-                state.titleBadge.className = 'yt-ai-label-title-badge';
-                state.titleBadge.textContent = 'AI CONTENT';
-                state.titleBadge.title = AI_NOTICE;
-            }
-            if (title.firstChild !== state.titleBadge) title.prepend(state.titleBadge);
+            moveNativeTitleBadge(state, title);
         } else {
-            state.titleBadge?.remove();
+            restoreNativeTitleBadge(state);
         }
         showPlayerNotice(state);
+        syncInfoCard(state);
     }
 
     function syncWatch() {
@@ -521,7 +762,7 @@
             watchState = { id, result: null, busy: false, shown: false, playbackReady: false,
                 root: null, player: null, video: null, titleBadge: null, notice: null };
             const state = watchState;
-            state.onPlayback = () => showPlayerNotice(state);
+            state.onPlayback = () => { showPlayerNotice(state); syncInfoCard(state); };
         }
         const state = watchState;
         state.root = [...document.querySelectorAll('ytd-watch-flexy, ytd-watch-grid')]
@@ -531,10 +772,14 @@
         if (state.player !== player) {
             if (state.notice) state.shown = false;
             hidePlayerNotice(state);
+            releaseInfoCard(state);
             state.playerObserver?.disconnect();
             state.player = player;
             if (player) {
-                state.playerObserver = new MutationObserver(() => showPlayerNotice(state));
+                state.playerObserver = new MutationObserver(() => {
+                    showPlayerNotice(state);
+                    syncInfoCard(state);
+                });
                 state.playerObserver.observe(player, { attributes: true, attributeFilter: ['class'] });
             }
         }
@@ -640,7 +885,8 @@
         }
     });
     new MutationObserver(scheduleScan).observe(document.body, {
-        childList: true, subtree: true, attributes: true, attributeFilter: ['href', 'video-id', 'hidden']
+        childList: true, subtree: true, characterData: true, attributes: true,
+        attributeFilter: ['href', 'video-id', 'hidden', 'aria-label']
     });
     window.addEventListener('yt-navigate-start', () => {
         navigating = true;
