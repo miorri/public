@@ -1,6 +1,6 @@
 
  // ==UserScript==
- // @name         IMDb - Jellyfin Folder Name Copier
+ // @name         IMDb - Jellyfin Metadata Copier
  // @namespace    local.imdb.jellyfin
  // @version      1.2
  // @description  Copy IMDb IDs and Jellyfin-compatible movie folder names.
